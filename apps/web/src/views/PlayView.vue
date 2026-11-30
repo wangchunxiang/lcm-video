@@ -233,6 +233,7 @@ useSeo(() => ({
     <div v-else-if="play && vod && line">
       <div class="relative aspect-video overflow-hidden rounded-md bg-black">
         <PlayerBox
+          v-if="site.configReady"
           ref="playerRef"
           :src="epItem?.url ?? ''"
           :play-src="epItem?.playUrl ?? epItem?.url ?? ''"
@@ -240,12 +241,14 @@ useSeo(() => ({
           :autoplay="player.autoplay"
           :resume="player.resume"
           :resume-key="`${vod.id}:${line.id}:${current}`"
+          :episode-key="`${vod.id}:${current}`"
           :screenshot="player.screenshot"
           :fullscreen="player.fullscreen"
           :webfullscreen="player.webfullscreen"
           :setting="player.setting"
           @ended="onEnded"
         />
+        <Skeleton v-else class="h-full w-full" />
       </div>
 
       <!-- 标题行：片名 + 当前集，右端是播放控制（上一集 / 下一集 / 自动连播） -->

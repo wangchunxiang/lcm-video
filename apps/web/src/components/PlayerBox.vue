@@ -19,6 +19,8 @@ const props = withDefaults(
     resume?: boolean;
     /** 断点续播的存储键，通常是 `${vodId}:${playId}` */
     resumeKey?: string;
+    /** 内容身份键：同一集换线路时不变、换集时变化，用于区分「继续这一集」和「进入下一集」 */
+    episodeKey?: string;
     /** 以下四个开关来自后台「播放设置」 */
     screenshot?: boolean;
     fullscreen?: boolean;
@@ -31,6 +33,7 @@ const props = withDefaults(
     autoplay: false,
     resume: false,
     resumeKey: '',
+    episodeKey: '',
     screenshot: false,
     fullscreen: true,
     webfullscreen: true,
@@ -101,15 +104,23 @@ let mountedKind: 'hls' | 'direct' = 'hls';
 let lastSaveAt = 0;
 /** 当前这一集是否已经发过 ended：timeupdate 兜底与原生 ended 只取一次 */
 let endedSent = false;
+/**
+ * 播放器里当前装载的媒体对应的续播键与内容键。
+ *
+ * 换集时 props 会先指向新一集，而这一刻播放器里还是旧媒体；进度必须写回旧键，
+ * 否则新集会读到上一集的位置，第一次播放就从那里开始。
+ */
+let activeResumeKey = '';
+let activeEpisodeKey = '';
 
-function resumeStorageKey(): string {
-  return props.resumeKey ? RESUME_PREFIX + props.resumeKey : '';
+function resumeStorageKey(key: string): string {
+  return key ? RESUME_PREFIX + key : '';
 }
 
 /** 续播起点：读不到就是 0，交给 xgplayer 的 `startTime` 去 seek */
-function resumeStartTime(): number {
-  if (!props.resume || !props.resumeKey) return 0;
-  const saved = Number(readPref(resumeStorageKey()) ?? 0);
+function resumeStartTime(key = props.resumeKey): number {
+  if (!props.resume || !key) return 0;
+  const saved = Number(readPref(resumeStorageKey(key)) ?? 0);
   return Number.isFinite(saved) && saved > 5 ? saved : 0;
 }
 
@@ -119,12 +130,12 @@ function destroyPlayer(): void {
 }
 
 function saveProgress(force = false): void {
-  if (!player || !props.resume || !props.resumeKey) return;
+  if (!player || !props.resume || !activeResumeKey) return;
   const now = Date.now();
   if (!force && now - lastSaveAt < 5000) return;
   lastSaveAt = now;
   if (player.currentTime > 5) {
-    writePref(resumeStorageKey(), String(Math.floor(player.currentTime)));
+    writePref(resumeStorageKey(activeResumeKey), String(Math.floor(player.currentTime)));
   }
 }
 
@@ -132,7 +143,7 @@ function saveProgress(force = false): void {
 function finish(): void {
   if (endedSent) return;
   endedSent = true;
-  if (props.resume && props.resumeKey) removePref(resumeStorageKey());
+  if (props.resume && activeResumeKey) removePref(resumeStorageKey(activeResumeKey));
   emit('ended');
 }
 
@@ -154,13 +165,15 @@ function describeFailure(error: PlaybackError): string {
   ].join(' | ');
 }
 
-function createPlayer(): void {
+function createPlayer(startTime = resumeStartTime()): void {
   const container = containerRef.value;
   if (!container || !directSrc.value) return;
 
   destroyPlayer();
   debugInfo.value = '';
   endedSent = false;
+  activeResumeKey = props.resumeKey;
+  activeEpisodeKey = props.episodeKey;
 
   const hls = isHls(directSrc.value);
   mountedKind = hls ? 'hls' : 'direct';
@@ -171,6 +184,8 @@ function createPlayer(): void {
   // 「播放设置」里的倍速与清晰度开关，对应 xgplayer 的两个独立插件
   // （插件名叫 playbackRate，忽略列表比较时两边都转小写）
   if (!props.setting) ignores.push('playbackRate', 'definition');
+  // 画中画没有后台开关，固定关闭：既摘掉控制栏按钮，也禁用浏览器原生画中画
+  ignores.push('pip');
 
   player = new Player({
     el: container,
@@ -183,11 +198,10 @@ function createPlayer(): void {
     autoplay: props.autoplay,
     volume: 0.7,
     playsinline: true,
-    videoAttributes: { preload: 'metadata' },
-    startTime: resumeStartTime(),
+    videoAttributes: { preload: 'metadata', disablePictureInPicture: true },
+    startTime,
     screenShot: props.screenshot,
     cssFullscreen: props.webfullscreen,
-    pip: true,
     ignores,
     // 主题色：已播进度条 / 拖拽钮 / 音量条（其余红色在下方 CSS 里覆盖）
     commonStyle: {
@@ -227,22 +241,39 @@ function createPlayer(): void {
 async function switchEpisode(next: string): Promise<void> {
   const inst = player;
   if (!inst) return;
+
+  // 进入这里时 props 已经指向新地址：nextResumeKey 是下一集的，activeResumeKey 还是播放器里这一集的
+  const nextResumeKey = props.resumeKey;
+  const nextEpisodeKey = props.episodeKey;
+  const sameEpisode = !!nextEpisodeKey && nextEpisodeKey === activeEpisodeKey;
+  // 换线路（同一集）接着当前进度；换集才读新一集自己的续播点
+  const start = !props.resume
+    ? 0
+    : sameEpisode
+      ? (Number.isFinite(inst.currentTime) ? inst.currentTime : 0)
+      : resumeStartTime(nextResumeKey);
+
+  // 换走前把进度落回旧媒体自己的续播键（saveProgress 用 activeResumeKey）。
+  // endedSent 时 finish() 刚清掉那条记录，再写会把已播完的集数记成「上次看到结尾」。
+  if (!endedSent) saveProgress(true);
+
   if (isHls(next) !== (mountedKind === 'hls')) {
-    createPlayer();
+    createPlayer(start);
     return;
   }
-  // 换走前先把上一集的进度落盘（续播键带集数，不写就丢了）
-  saveProgress(true);
+
   debugInfo.value = '';
-  lastSaveAt = 0;
-  endedSent = false;
-  const start = resumeStartTime();
 
   if (!inst.handleSource) {
     try {
       await inst.switchURL(next, { currentTime: start });
+      // 新流已经接管，从这一刻起进度写向新键
+      activeResumeKey = nextResumeKey;
+      activeEpisodeKey = nextEpisodeKey;
+      endedSent = false;
     } catch {
       // 拿到 canplay 之前遇到 error 会 reject；失败提示本身由内置 ErrorPlugin 接管
+      // 旧媒体还在，activeResumeKey 保持旧值，继续记忆上一集
     }
     return;
   }
@@ -253,6 +284,9 @@ async function switchEpisode(next: string): Promise<void> {
     // 换集后应从头/从续播点开播，而不是接着上一集的进度
     inst.currentTime = inst.duration > 0 ? Math.min(start, inst.duration) : start;
     void inst.play();
+    activeResumeKey = nextResumeKey;
+    activeEpisodeKey = nextEpisodeKey;
+    endedSent = false;
   });
 }
 

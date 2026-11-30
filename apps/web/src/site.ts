@@ -15,13 +15,13 @@ const DEFAULT_CONFIG: SiteConfig = {
   siteStatsCode: '',
   listPageSize: 24,
   player: {
-    autoplay: false,
+    autoplay: true,
     autonext: true,
     resume: true,
-    screenshot: true,
+    screenshot: false,
     fullscreen: true,
-    webfullscreen: false,
-    setting: true,
+    webfullscreen: true,
+    setting: false,
   },
   coverHosts: [],
 };
@@ -62,6 +62,11 @@ function insertLink(rel: string, href: string): void {
 export const site = reactive({
   config: { ...DEFAULT_CONFIG, player: { ...DEFAULT_CONFIG.player } } as SiteConfig,
   categories: [] as CategoryNode[],
+  /**
+   * 服务端配置已定稿（成功或失败）。
+   * 播放器控制栏、自动播放这些开关只在创建实例时读取，必须等它再挂载，否则会一直用兜底值。
+   */
+  configReady: false,
   ready: false,
 });
 
@@ -78,22 +83,29 @@ export function ensureSite(): Promise<void> {
 
 /** 只在应用启动时调用一次；失败也标记 ready，避免页头无限等待。 */
 export async function loadSite(): Promise<void> {
-  const [config, categories] = await Promise.allSettled([
-    portal.config(),
-    portal.categories(),
-  ]);
+  // 配置与分类各自结算：播放器只等配置，不被分类请求拖住
+  const configTask = portal.config().then(
+    (config) => {
+      if (!config) return;
+      site.config = {
+        ...site.config,
+        ...config,
+        player: { ...site.config.player, ...config.player },
+      };
+    },
+    () => {},
+  ).finally(() => {
+    site.configReady = true;
+  });
 
-  if (config.status === 'fulfilled' && config.value) {
-    site.config = {
-      ...site.config,
-      ...config.value,
-      player: { ...site.config.player, ...config.value.player },
-    };
-  }
-  if (categories.status === 'fulfilled' && Array.isArray(categories.value)) {
-    site.categories = categories.value;
-  }
-  site.ready = true;
+  const categoriesTask = portal.categories().then(
+    (categories) => {
+      if (Array.isArray(categories)) site.categories = categories;
+    },
+    () => {},
+  );
+
+  await Promise.all([configTask, categoriesTask]);
   applyCoverHints(site.config.coverHosts);
   site.ready = true;
 }
