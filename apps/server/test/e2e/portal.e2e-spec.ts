@@ -55,9 +55,10 @@ describe('门户只读接口 /api/web', () => {
     expect(body.data.rows.length).toBeGreaterThan(0);
     const items = body.data.rows.flatMap((row) => row.items);
     expect(items.some((item) => item.id === fixtures.vodId)).toBe(true);
-    // 卡片头显示的是当天总数，items 只是被 HOME_ROW 截断后的展示集合
+    // 「N 部」是当天更新总数，items 是「最近更新」的 16 部——两者不再有大小关系
     for (const row of body.data.rows) {
-      expect(row.total).toBeGreaterThanOrEqual(row.items.length);
+      expect(typeof row.total).toBe('number');
+      expect(row.items.length).toBeLessThanOrEqual(16);
     }
   });
 

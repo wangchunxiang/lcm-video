@@ -104,7 +104,7 @@ export interface VodRow {
   /** 「更多」跳转地址；没有对应聚合页的区块不填 */
   more?: string;
   items: VodCard[];
-  /** 区块总条数；items 受展示上限截断时（首页今日更新只带 16 条）用它显示真实数量 */
+  /** 区块总条数；首页「最近更新」的 total 是当天更新总数，items 是最新 16 部 */
   total?: number;
 }
 
@@ -320,22 +320,27 @@ export class PortalService {
     };
   }
 
-  /** 首页：分类树 + 今日更新。 */
+  /**
+   * 首页：分类树 + 最近更新。
+   *
+   * 首块按采集时间取最新 16 部，**不限当天**——当天更新不足 16 部时也要摆满
+   * 8 列 × 2 行。卡片头的「N 部」仍是当天更新的总数（同一 where 的 COUNT）。
+   */
   async home(): Promise<{ categories: CategoryNode[]; rows: VodRow[] }> {
-    const where = 'v.status = 1 AND v.collected_at >= CURDATE()';
-    const [categories, today, todayTotal] = await Promise.all([
+    const latestWhere = 'v.status = 1';
+    const todayWhere = 'v.status = 1 AND v.collected_at >= CURDATE()';
+    const [categories, latest, todayTotal] = await Promise.all([
       this.categories(),
       this.queryCards({
-        where,
+        where: latestWhere,
         order: 'v.collected_at DESC, v.id DESC',
         take: HOME_ROW,
       }),
-      // 卡片头上的「N 部」要的是当天总数，不是被 HOME_ROW 截断后的 16
-      // 今天的数字不缓存：采集完却看不到新值，用户会当成 bug
-      this.countByWhere(where, [], 0),
+      // 卡片头上的「N 部」要的是当天总数：今天的数字不缓存，采集完却看不到新值，用户会当成 bug
+      this.countByWhere(todayWhere, [], 0),
     ]);
 
-    const rows: VodRow[] = [{ title: '今日更新', total: todayTotal, items: today }].filter(
+    const rows: VodRow[] = [{ title: '最近更新', total: todayTotal, items: latest }].filter(
       (row) => row.items.length > 0,
     );
 
@@ -464,7 +469,7 @@ export class PortalService {
    * 普通计数：条件都带索引前缀，直接 COUNT 即可。
    *
    * 结果缓存 60 秒（`ttlMs = 0` 可关）：列表页翻页、切排序、点子分类都会把同一个条件
-   * 再问一遍，而采集入库晚一分钟被看到无所谓。首页的「今日更新 N 部」**不缓存**
+   * 再问一遍，而采集入库晚一分钟被看到无所谓。首页「最近更新」旁边的当天部数**不缓存**
    * （传 0）——刚采集完却看不到新数字，用户会当成 bug。
    */
   private async countByWhere(
