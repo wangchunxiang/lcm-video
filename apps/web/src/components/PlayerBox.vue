@@ -195,6 +195,17 @@ function createPlayer(startTime = resumeStartTime()): void {
     plugins: hls ? [HlsPlugin] : [],
     hls: { preferMMS: PREFER_MMS },
     lang: 'zh-cn',
+    // xgplayer 自带文案是 CSSFullscreen 的字面翻译「进入/退出样式全屏」，
+    // 后台把这个开关叫「网页全屏」，这里覆盖成同一套说法
+    i18n: [
+      {
+        LANG: 'zh-cn',
+        TEXT: {
+          CSSFULLSCREEN_TIPS: '进入网页全屏',
+          EXITCSSFULLSCREEN_TIPS: '退出网页全屏',
+        },
+      },
+    ],
     autoplay: props.autoplay,
     volume: 0.7,
     playsinline: true,
