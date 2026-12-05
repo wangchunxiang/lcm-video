@@ -109,11 +109,14 @@ export function useStatsCode(source: () => string) {
     bind();
     if (!code) return;
 
-    const parsed = new DOMParser().parseFromString(code, 'text/html');
+    // 用 <template> 而不是 DOMParser：DOMParser 会把代码开头的 <script> 挪进 <head>，
+    // 只取 body 就会漏掉脚本（busuanzi 的片段正是脚本在前）。
+    const template = document.createElement('template');
+    template.innerHTML = code;
     // 先把脚本摘出来，剩下的节点原样进 DOM；否则搬过去的 <script> 也不会执行
-    const scripts = Array.from(parsed.body.querySelectorAll('script'));
+    const scripts = Array.from(template.content.querySelectorAll('script'));
     for (const script of scripts) script.remove();
-    host.append(...Array.from(parsed.body.childNodes));
+    host.append(template.content);
 
     for (const script of scripts) {
       if (token !== runToken) return;
